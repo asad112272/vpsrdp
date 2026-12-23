@@ -11,7 +11,42 @@ jobs:
     timeout-minutes: 120
 
     steps:
-      - name: Create RDP user
+      - name: Download
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          Invoke-WebRequest `
+            -Uri 'https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip' `
+            -OutFile 'ngrok.zip'
+
+      - name: Extract
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          Expand-Archive `
+            -Path 'ngrok.zip' `
+            -DestinationPath 'ngrok'
+
+      - name: Auth
+        shell: powershell
+        env:
+          NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if ([string]::IsNullOrWhiteSpace($env:NGROK_AUTH_TOKEN)) {
+            throw 'NGROK_AUTH_TOKEN secret missing hai.'
+          }
+
+          & .\ngrok\ngrok.exe config add-authtoken $env:NGROK_AUTH_TOKEN
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Ngrok authentication failed.'
+          }
+
+      - name: Create RDP User
         shell: powershell
         env:
           RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
@@ -34,7 +69,9 @@ jobs:
             $env:RDP_PASSWORD -AsPlainText -Force
 
           try {
-            $user = New-LocalUser -Name 'admin' -Password $password
+            $user = New-LocalUser `
+              -Name 'admin' `
+              -Password $password
 
             Add-LocalGroupMember `
               -SID 'S-1-5-32-555' `
@@ -45,7 +82,7 @@ jobs:
             Remove-Item Env:RDP_PASSWORD -ErrorAction SilentlyContinue
           }
 
-      - name: Enable RDP
+      - name: Enable TS
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -71,29 +108,10 @@ jobs:
 
           Start-Service TermService
 
-      - name: Download and start Ngrok
+      - name: Create Tunnel
         shell: powershell
-        env:
-          NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-
-          if ([string]::IsNullOrWhiteSpace($env:NGROK_AUTH_TOKEN)) {
-            throw 'NGROK_AUTH_TOKEN secret missing hai.'
-          }
-
-          Invoke-WebRequest `
-            -Uri 'https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip' `
-            -OutFile 'ngrok.zip'
-
-          Expand-Archive -Path 'ngrok.zip' -DestinationPath 'ngrok'
-
-          & .\ngrok\ngrok.exe config add-authtoken $env:NGROK_AUTH_TOKEN
-          if ($LASTEXITCODE -ne 0) {
-            throw 'Ngrok token configure nahi hua.'
-          }
-
-          Remove-Item Env:NGROK_AUTH_TOKEN
 
           Start-Process `
             -FilePath "$pwd\ngrok\ngrok.exe" `
@@ -118,12 +136,12 @@ jobs:
               }
             }
             catch {
-              # Ngrok abhi start ho raha hai.
+              # Ngrok start hone ka intezar hai.
             }
           }
 
           if (-not $tunnel) {
-            throw 'Ngrok tunnel start nahi hua. Account aur TCP access check karein.'
+            throw 'Tunnel start nahi hua. Ngrok account ka TCP access check karein.'
           }
 
           $address = $tunnel.public_url -replace '^tcp://', ''
@@ -131,8 +149,4 @@ jobs:
           Write-Host "RDP address: $address"
           Write-Host 'Username: .\admin'
 
-      - name: Keep RDP available
-        shell: powershell
-        run: |
-          Write-Host 'RDP workflow chalne tak available hai.'
           Start-Sleep -Seconds 6900
