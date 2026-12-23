@@ -113,10 +113,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
 
-          Start-Process `
+          $process = Start-Process `
             -FilePath "$pwd\ngrok\ngrok.exe" `
-            -ArgumentList 'tcp 3389' `
-            -WindowStyle Hidden
+            -ArgumentList 'tcp', '3389', '--log=stdout' `
+            -RedirectStandardOutput "$pwd\ngrok-output.log" `
+            -RedirectStandardError "$pwd\ngrok-error.log" `
+            -WindowStyle Hidden `
+            -PassThru
 
           $tunnel = $null
 
@@ -125,7 +128,8 @@ jobs:
 
             try {
               $response = Invoke-RestMethod `
-                -Uri 'http://127.0.0.1:4040/api/tunnels'
+                -Uri 'http://127.0.0.1:4040/api/tunnels' `
+                -TimeoutSec 3
 
               $tunnel = $response.tunnels |
                 Where-Object { $_.proto -eq 'tcp' } |
@@ -138,10 +142,25 @@ jobs:
             catch {
               # Ngrok start hone ka intezar hai.
             }
+
+            $process.Refresh()
+            if ($process.HasExited) {
+              break
+            }
           }
 
           if (-not $tunnel) {
-            throw 'Tunnel start nahi hua. Ngrok account ka TCP access check karein.'
+            Write-Host 'Ngrok tunnel start nahi hua.'
+
+            if (Test-Path "$pwd\ngrok-output.log") {
+              Get-Content "$pwd\ngrok-output.log"
+            }
+
+            if (Test-Path "$pwd\ngrok-error.log") {
+              Get-Content "$pwd\ngrok-error.log"
+            }
+
+            throw 'Ngrok tunnel failed.'
           }
 
           $address = $tunnel.public_url -replace '^tcp://', ''
