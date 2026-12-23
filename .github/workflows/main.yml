@@ -1,0 +1,102 @@
+name: Windows RDP
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+
+      - name: Create RDP user
+        shell: powershell
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
+            throw 'RDP_PASSWORD secret missing hai.'
+          }
+
+          if ($env:RDP_PASSWORD.Length -lt 16) {
+            throw 'Password kam az kam 16 characters ka rakhein.'
+          }
+
+          if (Get-LocalUser -Name 'admin' -ErrorAction SilentlyContinue) {
+            throw 'admin user pehle se mojood hai.'
+          }
+
+          $password = ConvertTo-SecureString `
+            $env:RDP_PASSWORD -AsPlainText -Force
+
+          try {
+            $user = New-LocalUser -Name 'admin' -Password $password
+
+            Add-LocalGroupMember `
+              -SID 'S-1-5-32-555' `
+              -Member $user
+          }
+          finally {
+            $password.Dispose()
+            Remove-Item Env:RDP_PASSWORD -ErrorAction SilentlyContinue
+          }
+
+      - name: Enable private RDP
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $tailscaleIp = Get-NetIPAddress -AddressFamily IPv4 |
+            Where-Object {
+              $_.InterfaceAlias -like '*Tailscale*' -and
+              $_.IPAddress -match '^100\.'
+            } |
+            Select-Object -First 1
+
+          if (-not $tailscaleIp) {
+            throw 'Tailscale IP nahi mila.'
+          }
+
+          Get-NetFirewallRule -Name 'RemoteDesktop*' `
+            -ErrorAction SilentlyContinue |
+            Disable-NetFirewallRule
+
+          New-NetFirewallRule `
+            -DisplayName 'Private Tailscale RDP' `
+            -Direction Inbound `
+            -Action Allow `
+            -Protocol TCP `
+            -LocalPort 3389 `
+            -InterfaceAlias $tailscaleIp.InterfaceAlias `
+            -LocalAddress $tailscaleIp.IPAddress `
+            -Profile Any | Out-Null
+
+          Set-ItemProperty `
+            -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+            -Name UserAuthentication `
+            -Value 1
+
+          Set-ItemProperty `
+            -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' `
+            -Name fDenyTSConnections `
+            -Value 0
+
+          Start-Service TermService
+
+          Write-Host "RDP address: $($tailscaleIp.IPAddress)"
+          Write-Host 'RDP username: .\admin'
+
+      - name: Keep RDP available
+        shell: powershell
+        run: |
+          Write-Host 'RDP is available while this job runs.'
+          Start-Sleep -Seconds 6900
